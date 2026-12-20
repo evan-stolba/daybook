@@ -66,7 +66,7 @@ export function openSheet(build, { onClose } = {}) {
       onClose && onClose();
     },
     sheet,
-    rebuild() { sheet.replaceChildren(h('div.grab'), ...[].concat(build(api))); },
+    rebuild() { sheet.replaceChildren(h('div.grab')); append(sheet, build(api)); },
   };
   backdrop.addEventListener('click', api.close);
   root.append(backdrop, sheet);

@@ -100,6 +100,35 @@ function findUntil(text, now) {
   return null;
 }
 
+/** Find a span of days: "from dec 26 to jan 2", "friday through sunday", "for 3 days". */
+export function findDateRange(text, now = new Date()) {
+  const t = text.toLowerCase();
+  const re = /\s+(?:to|through|thru|until|till|-|–)\s+/g;
+  let m;
+  while ((m = re.exec(t))) {
+    const left = t.slice(0, m.index), right = t.slice(m.index + m[0].length);
+    const a = findDate(left, now), b = findDate(right, now);
+    if (!a || !b) continue;
+    if (!left.trimEnd().endsWith(a.match.trim())) continue;
+    if (!right.trimStart().startsWith(b.match.replace(/^on /, '').trim()) && !right.trimStart().startsWith(b.match.trim())) continue;
+    let end = b.date;
+    if (end < a.date) { const d = new Date(end.slice(0, 4), +end.slice(5, 7) - 1, +end.slice(8, 10)); while (ymd(d) < a.date) d.setDate(d.getDate() + 7); end = ymd(d); }
+    const startIdx = left.lastIndexOf(a.match.trim());
+    let piece = text.slice(startIdx, m.index + m[0].length + right.indexOf(b.match.replace(/^on /, '').trim()) + b.match.replace(/^on /, '').trim().length);
+    const from = text.slice(0, startIdx).match(/\bfrom\s*$/i);
+    if (from) piece = from[0] + piece;
+    return { date: a.date, endDate: end, match: piece };
+  }
+  const n = t.match(/\bfor (\d+|two|three|four|five|six|seven|ten) (?:days|nights)\b/);
+  if (n) {
+    const start = findDate(t.replace(n[0], ' '), now);
+    const base = start ? new Date(+start.date.slice(0, 4), +start.date.slice(5, 7) - 1, +start.date.slice(8, 10)) : new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const count = num(n[1]) + (/night/.test(n[0]) ? 1 : 0);
+    return { date: ymd(base), endDate: ymd(addDays(base, count - 1)), match: n[0], startMatch: start?.match };
+  }
+  return null;
+}
+
 /** Parse a time phrase. Returns {time:'HH:MM', duration, match}. */
 export function findTime(text, { evening = false } = {}) {
   const t = text.toLowerCase();
@@ -232,13 +261,18 @@ export function parseCommand(text, now = new Date()) {
   const remind = t.match(/^(?:please )?(?:remind me to|reminder to|don'?t let me forget to|don'?t forget to|remember to)\s+/);
   if (remind) { work = work.slice(remind[0].length); out.isReminder = true; }
 
-  const rec = findRecur(work);
+  const range = findDateRange(work, now);
+  if (range && range.endDate > range.date) {
+    out.date = range.date; out.endDate = range.endDate;
+    work = cut(work, range.match); if (range.startMatch) work = cut(work, range.startMatch);
+  }
+  const rec = range ? null : findRecur(work);
   if (rec) { out.recur = rec.recur; work = cut(work, rec.match); }
   const until = findUntil(work, now);
   if (until && out.recur) { out.recur.until = until.until; work = cut(work, until.match); }
   const dur = findDuration(work);
   if (dur) { out.duration = dur.duration; work = cut(work, dur.match); }
-  const date = findDate(work, now);
+  const date = out.date ? null : findDate(work, now);
   if (date) { out.date = date.date; work = cut(work, date.match); }
   const time = findTime(work, { evening: date?.tonight });
   if (time) { out.time = time.time; if (time.duration) out.duration = time.duration; work = cut(work, time.match); }

@@ -22,12 +22,13 @@ export const aiAvailable = () => !!state.settings.apiKey;
 const ASSIST_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['reply', 'action', 'title', 'date', 'time', 'duration_minutes', 'repeat', 'repeat_days', 'repeat_interval', 'repeat_until', 'items'],
+  required: ['reply', 'action', 'title', 'date', 'end_date', 'time', 'duration_minutes', 'repeat', 'repeat_days', 'repeat_interval', 'repeat_until', 'items'],
   properties: {
     reply: { type: 'string', description: 'One short, friendly sentence to say back. A question if info is missing.' },
     action: { type: 'string', enum: ['ask', 'event', 'bucket', 'dont_forget', 'grocery', 'none'] },
     title: { type: 'string', description: 'Event or item title. Empty string if unknown.' },
     date: { type: 'string', description: 'YYYY-MM-DD start date, or empty string.' },
+    end_date: { type: 'string', description: 'YYYY-MM-DD last day for events lasting several days (trips), else empty string.' },
     time: { type: 'string', description: '24h HH:MM, or empty string for all-day/unknown.' },
     duration_minutes: { type: 'integer', description: '0 if not given.' },
     repeat: { type: 'string', enum: ['none', 'daily', 'weekdays', 'weekly', 'monthly', 'yearly'] },
@@ -48,6 +49,7 @@ Turn what the user says into one action:
 - dont_forget: a quick undated reminder item.
 - grocery: items to buy; put each item in items.
 - ask: you need one missing detail. Ask for ONE thing at a time, e.g. "What should I call this meeting?" or "What time?". Fill in every field you already know so far.
+An event can span several days (a trip from Dec 26 to Jan 2): set date and end_date, usually all day.
 For "until June" on a repeating event, use the last day before June 1.
 If an event has a generic title like "meeting", ask what to name it. If an event has no time, ask once; if the user says all day, leave time empty.
 When the action is complete, reply with a one-line confirmation of what will be added.`;

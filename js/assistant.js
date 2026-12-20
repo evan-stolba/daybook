@@ -1,5 +1,5 @@
 // Voice-to-calendar assistant: talk or type, it asks follow-ups for anything missing.
-import { state, save, uid, friendlyDate, fmtTime } from './store.js';
+import { state, save, uid, friendlyDate, fmtTime, ymd, addDays } from './store.js';
 import { h, icon, openSheet, toast, celebrate } from './ui.js';
 import { parseCommand, parseAnswer } from './parse.js';
 import { addEvent, openEventForm } from './events.js';
@@ -12,6 +12,8 @@ export function openAssistant(prefill = '', { listen = false } = {}) {
   const convo = { msgs: [], draft: null, awaiting: null, history: [], spoke: false, busy: false };
   let recog = null;
   let listening = false;
+  let voiceBlocked = false;
+  let toggleListenRef = null;
 
   openSheet(api => {
     const chat = h('div.chat');
@@ -27,9 +29,6 @@ export function openAssistant(prefill = '', { listen = false } = {}) {
     const bot = (text, chips) => {
       convo.msgs.push({ who: 'bot', text, chips });
       render();
-      if (convo.spoke && 'speechSynthesis' in window) {
-        try { const u = new SpeechSynthesisUtterance(text); u.rate = 1.05; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch { /* optional */ }
-      }
     };
     const me = text => { convo.msgs.push({ who: 'me', text }); render(); };
 
@@ -67,7 +66,7 @@ export function openAssistant(prefill = '', { listen = false } = {}) {
       if (r.action === 'dont_forget') return addList('dontForget', [r.title]);
       if (r.action === 'event') {
         convo.draft = {
-          title: r.title, date: r.date, time: r.time || null, duration: r.duration_minutes || null,
+          title: r.title, date: r.date, endDate: r.end_date || null, time: r.time || null, duration: r.duration_minutes || null,
           recur: r.repeat && r.repeat !== 'none' ? {
             freq: r.repeat, interval: r.repeat_interval > 1 ? r.repeat_interval : 1,
             ...(r.repeat === 'weekly' && r.repeat_days?.length ? { days: r.repeat_days } : {}),
@@ -136,8 +135,8 @@ export function openAssistant(prefill = '', { listen = false } = {}) {
         ...d,
         title: r.titleIsGeneric && d.title && !d.titleIsGeneric ? d.title : (r.title || d.title),
         titleIsGeneric: r.titleIsGeneric && !(d.title && !d.titleIsGeneric),
-        date: r.date || d.date, time: r.time || d.time, duration: r.duration || d.duration,
-        recur: r.recur || d.recur, timeAnswered: d.timeAnswered || !!r.time,
+        date: r.date || d.date, endDate: r.endDate || d.endDate, time: r.time || d.time, duration: r.duration || d.duration,
+        recur: r.recur || d.recur, timeAnswered: d.timeAnswered || !!r.time || !!r.endDate,
       };
     }
 
@@ -147,6 +146,11 @@ export function openAssistant(prefill = '', { listen = false } = {}) {
         convo.awaiting = 'title'; d.titleIsGeneric = false;
         const what = d.title ? d.title.toLowerCase() : 'this';
         return bot(d.title ? `Sure. What should I name this ${what}?` : 'What should I call it?');
+      }
+      if (!d.date && d.time) {
+        // "remind me to call mom at 6" means today (or tomorrow if that time already passed)
+        const now = new Date(); const [hh, mm] = d.time.split(':').map(Number);
+        d.date = ymd(hh * 60 + mm > now.getHours() * 60 + now.getMinutes() ? now : addDays(now, 1));
       }
       if (!d.date) { convo.awaiting = 'date'; return bot(`What day is “${d.title}”?`, quickDates()); }
       if (!d.time && !d.timeAnswered) { convo.awaiting = 'time'; return bot('What time? Or say “all day”.', [h('button.chip', { onclick: () => { me('All day'); handleLocal('all day'); } }, 'All day')]); }
@@ -160,10 +164,12 @@ export function openAssistant(prefill = '', { listen = false } = {}) {
     function confirmDraft(intro) {
       const d = convo.draft;
       if (!d.date) { convo.awaiting = 'date'; return bot(intro || `What day is “${d.title}”?`, quickDates()); }
-      const when = `${friendlyDate(d.date)}${d.time ? ' at ' + fmtTime(d.time) : ' · all day'}`;
+      const when = d.endDate && d.endDate > d.date
+        ? `${friendlyDate(d.date)} → ${friendlyDate(d.endDate)}${d.time ? ' · starts ' + fmtTime(d.time) : ''}`
+        : `${friendlyDate(d.date)}${d.time ? ' at ' + fmtTime(d.time) : ' · all day'}`;
       const card = h('div.confirm-card',
         h('div.t', d.title),
-        h('div.m', when + (d.duration ? ` · ${d.duration >= 60 ? (d.duration / 60) + ' hr' : d.duration + ' min'}` : '')),
+        h('div.m', when + (d.duration && !d.endDate ? ` · ${d.duration >= 60 ? (d.duration / 60) + ' hr' : d.duration + ' min'}` : '')),
         d.recur ? h('div.m', '🔁 ' + describeRecur(d.recur, d.date)) : null,
         h('div.sheet-actions', { style: { marginTop: '12px' } },
           h('button.btn.secondary', { onclick: () => { api.close(); openEventForm(null, { ...d, time: d.time || null, duration: d.duration || 60 }); } }, 'Change'),
@@ -191,7 +197,7 @@ export function openAssistant(prefill = '', { listen = false } = {}) {
     }
 
     function toggleListen() {
-      if (!SR) {
+      if (!SR || voiceBlocked) {
         input.focus();
         toast('Tap the 🎤 on your keyboard to talk.');
         return;
@@ -203,19 +209,28 @@ export function openAssistant(prefill = '', { listen = false } = {}) {
       recog.continuous = false;
       let finalText = '';
       recog.onresult = e => {
-        let interim = '';
-        for (const r of e.results) { if (r.isFinal) finalText = r[0].transcript; else interim += r[0].transcript; }
-        input.value = finalText || interim;
+        const parts = [...e.results].map(r => r[0].transcript.trim()).filter(Boolean);
+        // iPhone sometimes repeats the whole sentence in each result; keep the longest version.
+        const last = parts.at(-1) || '';
+        const joined = parts.join(' ');
+        const text = parts.length > 1 && last.toLowerCase().startsWith(parts[0].toLowerCase()) ? last : joined;
+        input.value = text;
+        if ([...e.results].every(r => r.isFinal)) finalText = text;
       };
       recog.onend = () => {
-        listening = false; micBtn.classList.remove('listening');
+        listening = false; micBtn.classList.remove('listening'); input.placeholder = 'Type or tap the mic…';
         if (finalText || input.value.trim()) { convo.spoke = true; send(finalText || input.value); }
       };
       recog.onerror = e => {
         listening = false; micBtn.classList.remove('listening');
-        if (e.error === 'not-allowed') toast('Microphone is blocked. Allow it in Settings, or use the keyboard mic.');
+        if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+          voiceBlocked = true;
+          bot('I can’t use the microphone here. Tap the text box and use the 🎤 on your keyboard instead. It works the same.');
+          input.focus();
+        } else if (e.error === 'no-speech') bot('I didn’t hear anything. Tap the mic and try again.');
       };
-      try { recog.start(); listening = true; micBtn.classList.add('listening'); } catch { input.focus(); }
+      try { speechSynthesis?.cancel(); } catch { /* ignore */ }
+      try { recog.start(); listening = true; micBtn.classList.add('listening'); input.placeholder = 'Listening… tap the mic when done'; } catch { input.focus(); }
     }
 
     if (!convo.msgs.length) {
@@ -226,10 +241,8 @@ export function openAssistant(prefill = '', { listen = false } = {}) {
       });
     }
     render();
-    setTimeout(() => {
-      if (prefill) send(prefill);
-      else if (listen && SR) toggleListen();
-    }, 300);
+    toggleListenRef = toggleListen;
+    if (prefill) setTimeout(() => send(prefill), 300);
 
     return [
       h('div.sheet-head', h('h2', 'Add anything'), h('button.icon-btn', { onclick: () => { recog && recog.abort(); api.close(); }, 'aria-label': 'Close' }, icon('x'))),
@@ -238,4 +251,6 @@ export function openAssistant(prefill = '', { listen = false } = {}) {
       h('p.hint', aiAvailable() ? 'Smart mode is on (AI).' : 'Say it like you would to a friend: “dentist Tuesday at 2 for an hour”.'),
     ];
   }, { onClose: () => { try { recog && recog.abort(); speechSynthesis?.cancel(); } catch { /* ignore */ } } });
+  // Start listening right away, inside the same tap (iPhone requires that).
+  if (listen && SR && toggleListenRef) toggleListenRef();
 }

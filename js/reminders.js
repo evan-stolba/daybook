@@ -38,7 +38,7 @@ function check() {
   const today = ymd(now);
   for (const o of eventsOn(now)) {
     const ev = o.ev;
-    if (!ev.time || o.done) continue;
+    if (!ev.time || o.done || (o.day && o.day > 1)) continue;
     const start = minutesOf(ev.time);
     const alerts = [];
     if (ev.remind >= 0) alerts.push({ at: start - ev.remind, kind: 'remind', title: ev.title, body: ev.remind ? `in ${ev.remind} min` : 'starting now' });

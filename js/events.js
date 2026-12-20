@@ -15,6 +15,7 @@ export function addEvent(data) {
     remind: data.remind ?? state.settings.defaultReminder, travel: data.travel || 0,
     goalId: data.goalId || null, color: data.color || COLORS[0], skip: [], created: Date.now(),
   };
+  if (data.endDate && data.endDate > ev.date) { ev.endDate = data.endDate; ev.endTime = data.endTime || null; ev.recur = null; }
   if (!ev.time) ev.remind = data.remind ?? -1;
   state.events.push(ev);
   save();
@@ -38,6 +39,11 @@ export function toggleOccurrence(ev, date) {
 }
 
 export function summary(ev) {
+  if (ev.endDate) {
+    const a = friendlyDate(ev.date) + (ev.time ? ' ' + fmtTime(ev.time) : '');
+    const b = friendlyDate(ev.endDate) + (ev.endTime ? ' ' + fmtTime(ev.endTime) : '');
+    return `${a} → ${b}`;
+  }
   const parts = [];
   parts.push(ev.time ? `${fmtTime(ev.time)}${ev.duration ? ' – ' + fmtTime(endTime(ev)) : ''}` : 'All day');
   if (ev.recur) parts.push(describeRecur(ev.recur, ev.date));
@@ -66,6 +72,9 @@ export function openEventForm(existing, seed = {}) {
   let days = ev.recur?.days?.slice() || [parseYmd(ev.date).getDay()];
   let everyOther = (ev.recur?.interval || 1) > 1;
   let until = ev.recur?.until || '';
+  let multi = !!ev.endDate;
+  let endDate = ev.endDate || ev.date;
+  let endTime = ev.endTime || '17:00';
 
   openSheet(api => {
     const titleIn = h('input.title-input', { value: ev.title, placeholder: 'What is it?', oninput: e => ev.title = e.target.value });
@@ -81,6 +90,11 @@ export function openEventForm(existing, seed = {}) {
     const doSave = () => {
       if (!ev.title.trim()) { titleIn.focus(); toast('Give it a name first'); return; }
       ev.time = allDay ? null : (ev.time || timeIn.value);
+      if (multi) {
+        if (!(endDate > ev.date)) { toast('The end date should be after the start date'); return; }
+        ev.endDate = endDate; ev.endTime = allDay ? null : endTime; repeat = 'none';
+        if (allDay) ev.remind = -1;
+      } else { delete ev.endDate; delete ev.endTime; }
       ev.recur = repeat === 'none' ? null : {
         freq: repeat, interval: everyOther ? 2 : 1,
         ...(repeat === 'weekly' ? { days: days.slice().sort() } : {}),
@@ -102,14 +116,19 @@ export function openEventForm(existing, seed = {}) {
         h('button.icon-btn', { onclick: api.close, 'aria-label': 'Close' }, icon('x'))),
       h('div.field', titleIn),
       h('div.field-row',
-        field('Date', dateIn),
-        allDay ? null : field('Time', timeIn)),
+        field(multi ? 'Starts' : 'Date', dateIn),
+        allDay ? null : field(multi ? 'Start time' : 'Time', timeIn)),
+      multi ? h('div.field-row',
+        field('Ends', h('input', { type: 'date', value: endDate, min: ev.date, onchange: e => endDate = e.target.value })),
+        allDay ? null : field('End time', h('input', { type: 'time', value: endTime, onchange: e => endTime = e.target.value }))) : null,
+      h('div.toggle-row', h('div.grow', h('div.t', 'Lasts more than one day'), h('div.d', 'For trips, vacations, conferences…')),
+        toggle(multi, v => { multi = v; if (v) { allDay = true; if (endDate <= ev.date) { const d = parseYmd(ev.date); d.setDate(d.getDate() + 2); endDate = ymd(d); } } api.rebuild(); })),
       h('div.toggle-row', h('div.grow', h('div.t', 'All day')), toggle(allDay, v => { allDay = v; api.rebuild(); })),
-      allDay ? null : field('How long', select(DURATIONS, ev.duration, v => ev.duration = +v)),
-      field('Repeat', select([['none', 'Does not repeat'], ['daily', 'Every day'], ['weekdays', 'Every weekday (Mon–Fri)'], ['weekly', 'Weekly on certain days'], ['monthly', 'Monthly'], ['yearly', 'Yearly']], repeat, v => { repeat = v; api.rebuild(); })),
-      repeat === 'weekly' ? h('div.field', h('label', 'On these days'), dayChips,
+      allDay || multi ? null : field('How long', select(DURATIONS, ev.duration, v => ev.duration = +v)),
+      multi ? null : field('Repeat', select([['none', 'Does not repeat'], ['daily', 'Every day'], ['weekdays', 'Every weekday (Mon–Fri)'], ['weekly', 'Weekly on certain days'], ['monthly', 'Monthly'], ['yearly', 'Yearly']], repeat, v => { repeat = v; api.rebuild(); })),
+      !multi && repeat === 'weekly' ? h('div.field', h('label', 'On these days'), dayChips,
         h('div.toggle-row', h('div.grow', h('div.t', 'Every other week')), toggle(everyOther, v => everyOther = v))) : null,
-      repeat !== 'none' ? field('Stop repeating after (optional)', h('input', { type: 'date', value: until, onchange: e => until = e.target.value })) : null,
+      !multi && repeat !== 'none' ? field('Stop repeating after (optional)', h('input', { type: 'date', value: until, onchange: e => until = e.target.value })) : null,
       allDay ? null : field('Remind me', select(REMINDERS, ev.remind, v => ev.remind = +v)),
       !allDay && helperOn('leaveAlert') ? field('Travel time (we\'ll tell you when to leave)', select(TRAVEL, ev.travel || 0, v => ev.travel = +v)) : null,
       state.goals.length ? field('Counts toward a goal', select(goalOpts, ev.goalId || '', v => ev.goalId = v || null)) : null,
@@ -131,8 +150,8 @@ export function openEventDetail(ev, date) {
     return [
       h('div.sheet-head', h('h2', ev.title), h('button.icon-btn', { onclick: api.close, 'aria-label': 'Close' }, icon('x'))),
       h('div.card',
-        h('div.row', icon('calendar'), h('div', friendlyDate(date))),
-        h('div.row', { style: { marginTop: '8px' } }, icon('timer'), h('div', summary(ev).split(' · ')[0])),
+        h('div.row', icon('calendar'), h('div', ev.endDate ? summary(ev) : friendlyDate(date))),
+        ev.endDate ? null : h('div.row', { style: { marginTop: '8px' } }, icon('timer'), h('div', summary(ev).split(' · ')[0])),
         ev.recur ? h('div.row', { style: { marginTop: '8px' } }, icon('repeat'), h('div', describeRecur(ev.recur, ev.date))) : null,
         ev.time && ev.remind >= 0 ? h('div.row', { style: { marginTop: '8px' } }, icon('bell'), h('div', REMINDERS.find(r => r[0] === ev.remind)?.[1] || '')) : null,
         ev.travel ? h('div.row', { style: { marginTop: '8px' } }, icon('car'), h('div', `${ev.travel} min travel`)) : null,

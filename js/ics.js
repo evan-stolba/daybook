@@ -16,10 +16,14 @@ export function eventToICS(ev) {
   if (ev.time) {
     const [hh, mm] = ev.time.split(':').map(Number);
     const start = new Date(d.getFullYear(), d.getMonth(), d.getDate(), hh, mm);
-    const end = new Date(start.getTime() + (ev.duration || 60) * 60000);
+    let end = new Date(start.getTime() + (ev.duration || 60) * 60000);
+    if (ev.endDate) {
+      const e = parseYmd(ev.endDate); const [eh, em] = (ev.endTime || '23:59').split(':').map(Number);
+      end = new Date(e.getFullYear(), e.getMonth(), e.getDate(), eh, em);
+    }
     lines.push(`DTSTART:${stamp(start)}`, `DTEND:${stamp(end)}`);
   } else {
-    const next = new Date(d); next.setDate(d.getDate() + 1);
+    const next = ev.endDate ? parseYmd(ev.endDate) : new Date(d); next.setDate(next.getDate() + 1);
     const f = x => `${x.getFullYear()}${pad(x.getMonth() + 1)}${pad(x.getDate())}`;
     lines.push(`DTSTART;VALUE=DATE:${f(d)}`, `DTEND;VALUE=DATE:${f(next)}`);
   }

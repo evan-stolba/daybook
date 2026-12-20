@@ -6,7 +6,7 @@ export function occursOn(ev, date) {
   if (ds < ev.date) return false;
   if (ev.skip && ev.skip.includes(ds)) return false;
   const r = ev.recur;
-  if (!r) return ds === ev.date;
+  if (!r) return ds === ev.date || (!!ev.endDate && ds <= ev.endDate);
   if (r.until && ds > r.until) return false;
   const start = parseYmd(ev.date);
   const interval = r.interval || 1;
@@ -34,8 +34,16 @@ export function eventsOn(date) {
   const ds = ymd(date);
   return state.events
     .filter(ev => occursOn(ev, date))
-    .map(ev => ({ ev, date: ds, key: `${ev.id}|${ds}`, done: !!state.doneOcc[`${ev.id}|${ds}`] }))
+    .map(ev => ({ ev, date: ds, key: `${ev.id}|${ds}`, done: !!state.doneOcc[`${ev.id}|${ds}`], ...spanInfo(ev, ds) }))
     .sort((a, b) => (minutesOf(a.ev.time) ?? -1) - (minutesOf(b.ev.time) ?? -1));
+}
+
+/** For multi-day events: which day of how many this date is. */
+export function spanInfo(ev, ds) {
+  if (!ev.endDate || ev.recur) return {};
+  const total = Math.round((parseYmd(ev.endDate) - parseYmd(ev.date)) / 86400000) + 1;
+  const day = Math.round((parseYmd(ds) - parseYmd(ev.date)) / 86400000) + 1;
+  return { day, total, first: day === 1, last: day === total };
 }
 
 export function nextOccurrences(fromDate, days = 14) {

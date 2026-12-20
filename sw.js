@@ -1,5 +1,5 @@
 // Offline support: cache the app so it opens instantly, even without signal.
-const CACHE = 'daybook-v1-1';
+const CACHE = 'daybook-v1-2';
 const FILES = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png',

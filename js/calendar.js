@@ -21,7 +21,13 @@ export function renderCalendar(view) {
     cells.push(h('button.day-cell' + (d.getMonth() !== cursor.getMonth() ? '.other' : '') + (sameDay(d, today) ? '.today' : '') + (sameDay(d, selected) ? '.sel' : ''), {
       onclick: () => { selected = d; if (d.getMonth() !== cursor.getMonth()) { cursor = new Date(d.getFullYear(), d.getMonth(), 1); } rerender(); },
       'aria-label': d.toDateString() + (occ.length ? `, ${occ.length} events` : ''),
-    }, h('span.num', d.getDate()), h('span.dots', occ.slice(0, 3).map(o => { const i = h('i'); i.style.background = o.ev.color; return i; }))));
+    }, h('span.num', d.getDate()),
+      h('span.spans', occ.filter(o => o.total).slice(0, 2).map(o => {
+        const showTitle = o.first || d.getDay() === state.settings.weekStart;
+        const s = h('span.span' + (o.first ? '.start' : '') + (o.last ? '.end' : ''), showTitle ? o.ev.title : '\u00a0');
+        s.style.background = o.ev.color; return s;
+      })),
+      h('span.dots', occ.filter(o => !o.total).slice(0, 3).map(o => { const i = h('i'); i.style.background = o.ev.color; return i; }))));
   }
 
   const dows = Array.from({ length: 7 }, (_, i) => DAY_SHORT[(i + state.settings.weekStart) % 7].slice(0, 2));
@@ -62,8 +68,9 @@ export function agendaRow(o, { highlightNow = false } = {}) {
   }
   const bar = h('div.bar-col'); bar.style.background = o.ev.color;
   return h('div.agenda-item' + (o.done ? '.done' : '') + state2, { onclick: () => openEventDetail(o.ev, o.date) },
-    h('div.time', o.ev.time ? [h('b', fmtTime(o.ev.time)), o.ev.duration ? `${o.ev.duration >= 60 ? (o.ev.duration / 60) + 'h' : o.ev.duration + 'm'}` : ''] : h('b', 'All day')),
+    o.total ? h('div.time', h('b', o.first && o.ev.time ? fmtTime(o.ev.time) : o.last && o.ev.endTime ? 'til ' + fmtTime(o.ev.endTime) : 'All day'), `Day ${o.day}/${o.total}`)
+      : h('div.time', o.ev.time ? [h('b', fmtTime(o.ev.time)), o.ev.duration ? `${o.ev.duration >= 60 ? (o.ev.duration / 60) + 'h' : o.ev.duration + 'm'}` : ''] : h('b', 'All day')),
     bar,
-    h('div.grow', h('div.title', o.ev.title), o.ev.recur || o.ev.notes ? h('div.meta', o.ev.recur ? summary(o.ev).split(' · ')[1] : o.ev.notes.split('\n')[0]) : null),
+    h('div.grow', h('div.title', o.ev.title), o.total ? h('div.meta', o.last ? 'Last day' : `Until ${friendlyDate(o.ev.endDate)}`) : o.ev.recur || o.ev.notes ? h('div.meta', o.ev.recur ? summary(o.ev).split(' · ')[1] : o.ev.notes.split('\n')[0]) : null),
     checkButton(o.done, () => { toggleOccurrence(o.ev, o.date); }));
 }
