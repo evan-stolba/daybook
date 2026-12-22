@@ -1,5 +1,6 @@
-import { state, save, uid, ymd, startOfWeek, helperOn, recordCompletion } from './store.js';
+import { state, save, uid, ymd, parseYmd, fmtDate, startOfWeek, helperOn, recordCompletion } from './store.js';
 import { h, icon, openSheet, field, toast, celebrate, confirmSheet, promptSheet, bar, observeReveals, append } from './ui.js';
+import { savingsPace } from './pace.js';
 import { aiAvailable, breakDown } from './ai.js';
 
 export const HORIZONS = [['week', 'This week'], ['month', 'This month'], ['year', 'This year'], ['long', 'Long term']];
@@ -39,7 +40,17 @@ export function goalPct(g) {
   if (g.type === 'checklist') p = g.items.length ? g.items.filter(i => i.done).length / g.items.length : 0;
   else if (g.type === 'streak') p = (g.log || []).length / (g.target || 1);
   else p = (g.current || 0) / (g.target || 1);
-  return Math.round(Math.min(1, p) * 100);
+  // Only a finished goal shows 100%, so $398,000 of $400,000 isn't rounded up to done
+  return p >= 1 ? 100 : Math.min(99, Math.round(p * 100));
+}
+
+/** Big savings goals move slowly, so show tenths early on instead of a long stretch of 0%. */
+function finePct(g) {
+  return g.type === 'money' ? Math.min(100, (g.current || 0) / (g.target || 1) * 100) : goalPct(g);
+}
+function pctText(g) {
+  const p = finePct(g);
+  return g.type === 'money' && p > 0 && p < 10 ? `${p < 0.1 ? '<0.1' : p.toFixed(1)}%` : `${goalPct(g)}%`;
 }
 
 export function goalNumbers(g) {
@@ -49,6 +60,40 @@ export function goalNumbers(g) {
   return [`${g.current || 0} of ${g.target}`, ''];
 }
 const fmtMoney = n => Number(n).toLocaleString(undefined, { maximumFractionDigits: 2 });
+const dollars = n => '$' + Math.round(n).toLocaleString();
+
+// ---------- Savings pace ----------
+/** Progress bar, plus a marker for where savings should be today when the goal has a date. */
+function goalBar(g, pace) {
+  const b = bar(finePct(g), goalPct(g) >= 100 ? 'sage' : '');
+  if (!pace) return b;
+  const mark = h('i.pace-mark'); mark.dataset.pct = pace.expectedPct;
+  return h('div.pace-bar', b, mark);
+}
+
+function paceStatus(pace) {
+  if (pace.remaining <= 0) return ['good', 'Goal reached 🎉'];
+  const d = Math.round(pace.diff);
+  if (d > 0) return ['good', `${dollars(d)} ahead`];
+  if (d < 0) return ['behind', `${dollars(-d)} to catch up`];
+  return ['good', 'Right on pace'];
+}
+
+function pacePanel(g, pace) {
+  const [cls, status] = paceStatus(pace);
+  const by = fmtDate(parseYmd(g.by), { month: 'long', day: 'numeric', year: 'numeric' });
+  const stat = (n, label) => h('div', h('b', dollars(Math.ceil(n))), h('span', label));
+  return h('div.pace',
+    h('div.small.muted', 'Where you should be today'),
+    h('div.pace-num', dollars(pace.expected)),
+    h('span.pace-pill.' + cls, status),
+    pace.daysLeft > 0 ? h('div.small.muted', `This number grows ${dollars(pace.growsPerDay)} a day until ${by}`) : null,
+    pace.remaining <= 0 ? null
+      : pace.daysLeft > 0
+        ? [h('div.pace-label', 'To get there on time, save about'),
+          h('div.pace-stats', stat(pace.perDay, 'a day'), stat(pace.perWeek, 'a week'), stat(pace.perMonth, 'a month'))]
+        : h('div.small.muted', `Your finish date was ${by}. Tap Edit to pick a new one.`));
+}
 
 function bump(g, delta) {
   const before = goalPct(g);
@@ -89,14 +134,15 @@ function emptyText(hz) {
 }
 
 export function goalCard(g, compact = false) {
-  const pct = goalPct(g);
   const [left, right] = goalNumbers(g);
+  const pace = savingsPace(g, ymd(new Date()));
   const cover = (g.canvas || []).find(c => c.kind === 'image');
   return h('div.card.goal-card.reveal', { onclick: () => openGoalDetail(g.id) },
     !compact && cover ? h('div.goal-cover', { style: { backgroundImage: `url(${cover.src})` } }) : null,
     h('div.top', h('h3', g.title), h('span.kind', TYPES.find(t => t[0] === g.type)[1])),
-    bar(pct, pct >= 100 ? 'sage' : ''),
-    h('div.nums', h('span', left), h('span', right || `${pct}%`)),
+    goalBar(g, pace),
+    h('div.nums', h('span', left), h('span', right || pctText(g))),
+    pace ? h('div.pace-line', h('span', 'Today’s target ', h('b', dollars(pace.expected))), h('span.pace-pill.' + paceStatus(pace)[0], paceStatus(pace)[1])) : null,
   );
 }
 
@@ -108,6 +154,10 @@ export function openGoalForm(existing, defaultHorizon = 'week') {
     const doSave = () => {
       if (!g.title.trim()) { title.focus(); return; }
       if (g.type !== 'checklist' && !(g.target > 0)) { toast('Set a target number'); return; }
+      if (g.type === 'money' && g.by) {
+        g.paceStart = g.paceStart || ymd(new Date());
+        if (g.by <= g.paceStart) { toast('Pick a finish date after the start date'); return; }
+      }
       if (existing) Object.assign(state.goals.find(x => x.id === existing.id), g);
       else state.goals.push({ ...g, id: uid(), created: Date.now(), period: periodKey(g.horizon) });
       save(); api.close();
@@ -127,9 +177,21 @@ export function openGoalForm(existing, defaultHorizon = 'week') {
           field(g.type === 'money' ? 'Goal amount ($)' : g.type === 'streak' ? 'Number of days' : 'Target number',
             h('input', { type: 'number', inputMode: 'decimal', value: g.target, oninput: e => g.target = +e.target.value })),
           g.type === 'money' ? field('Saved so far ($)', h('input', { type: 'number', inputMode: 'decimal', value: g.current || 0, oninput: e => g.current = +e.target.value })) : null),
+      g.type === 'money' ? paceFields(g) : null,
       h('div.sheet-actions', h('button.btn.secondary', { onclick: api.close }, 'Cancel'), h('button.btn', { onclick: doSave }, 'Save')),
     ];
   });
+}
+
+/** Finish date for a savings goal. The start date only shows once there is a finish date. */
+function paceFields(g) {
+  const start = field('Start the count at $0 on', h('input', { type: 'date', value: g.paceStart || ymd(new Date()), oninput: e => g.paceStart = e.target.value }));
+  start.hidden = !g.by;
+  return [
+    field('Reach it by (optional)', h('input', { type: 'date', value: g.by || '', oninput: e => { g.by = e.target.value; start.hidden = !g.by; } })),
+    h('p.small.muted.field-hint', 'Pick a date, like your 30th birthday, to see how much you should have saved by each day.'),
+    start,
+  ];
 }
 
 // ---------- Detail page with tracker + vision board ----------
@@ -137,8 +199,8 @@ export function openGoalDetail(id) {
   openSheet(api => {
     const g = state.goals.find(x => x.id === id);
     if (!g) { setTimeout(api.close); return []; }
-    const pct = goalPct(g);
     const [left, right] = goalNumbers(g);
+    const pace = savingsPace(g, ymd(new Date()));
     const refresh = () => api.rebuild();
 
     let tracker;
@@ -169,8 +231,9 @@ export function openGoalDetail(id) {
     const view = [
       h('div.sheet-head', h('h2', g.title), h('button.icon-btn', { onclick: api.close, 'aria-label': 'Close' }, icon('x'))),
       h('div.card',
-        h('div.big-progress', h('div.num', `${pct}%`), h('div.muted', left + (right ? ' · ' + right : ''))),
-        (() => { const b = bar(pct, pct >= 100 ? 'sage' : ''); requestAnimationFrame(() => requestAnimationFrame(() => b.firstChild.style.width = pct + '%')); return b; })(),
+        h('div.big-progress', h('div.num', pctText(g)), h('div.muted', left + (right ? ' · ' + right : ''))),
+        (() => { const b = goalBar(g, pace); requestAnimationFrame(() => requestAnimationFrame(() => b.querySelectorAll('[data-pct]').forEach(n => n.style.width = n.dataset.pct + '%'))); return b; })(),
+        pace ? pacePanel(g, pace) : null,
         h('div', { style: { marginTop: '14px' } }, tracker),
         last ? h('p.small.muted', { style: { textAlign: 'center', marginTop: '12px' } }, `Last ${g.horizon === 'week' ? 'week' : g.horizon === 'month' ? 'month' : 'year'}: ${last.pct}%`) : null),
       h('div.section-label', h('span', 'Vision board'),
